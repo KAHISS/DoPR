@@ -167,11 +167,15 @@ def generate_pull_request_description(
         raise ValueError("O tamanho do contexto (`num_ctx`) deve ser pelo menos 4096.")
     if len(change_description) > 2000:
         raise ValueError("A descrição adicional deve ter no máximo 2000 caracteres.")
-    if provider not in {"ollama", "openai", "openai-compatible"}:
+    if provider not in {"ollama", "openai", "gemini", "openai-compatible"}:
         raise ValueError(f"Provedor de modelo não suportado: {provider}")
     if provider == "openai" and not api_key:
         raise ValueError(
             "Informe a chave da API da OpenAI ou defina OPENAI_API_KEY."
+        )
+    if provider == "gemini" and not api_key:
+        raise ValueError(
+            "Informe a chave da API do Gemini ou defina GEMINI_API_KEY."
         )
 
     code_changes = get_code_changes(

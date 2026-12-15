@@ -26,7 +26,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--provider",
-        choices=("ollama", "openai", "openai-compatible"),
+        choices=("ollama", "openai", "gemini", "openai-compatible"),
         default="ollama",
         help="Provedor do modelo (padrão: ollama).",
     )
@@ -110,17 +110,24 @@ def main() -> int:
     model = args.model or {
         "ollama": "qwen2.5-coder:7b",
         "openai": "gpt-4o-mini",
+        "gemini": "gemini-3.5-flash-lite",
     }.get(args.provider)
     if not model:
         parser.error("--model é obrigatório para o provedor OpenAI-compatible.")
     base_url = args.base_url or {
         "ollama": os.getenv("OLLAMA_URL", "http://localhost:11434"),
         "openai": os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        "gemini": os.getenv(
+            "GEMINI_BASE_URL",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        ),
         "openai-compatible": os.getenv("LLM_BASE_URL", "http://localhost:1234/v1"),
     }[args.provider]
     api_key = None
     if args.provider == "openai":
         api_key = os.getenv("OPENAI_API_KEY")
+    elif args.provider == "gemini":
+        api_key = os.getenv("GEMINI_API_KEY")
     elif args.provider == "openai-compatible":
         api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
 

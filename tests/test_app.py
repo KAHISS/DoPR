@@ -108,6 +108,35 @@ class LLMChatTests(unittest.TestCase):
         payload = json.loads(urlopen_mock.call_args.args[0].data)
         self.assertEqual(payload["format"], "json")
 
+    @patch(
+        "do_pr.providers.urlopen",
+        return_value=BytesIO(b'{"choices": [{"message": {"content": "ok"}}]}'),
+    )
+    def test_sends_gemini_request_with_room_for_reasoning(self, urlopen_mock):
+        result = main.llm_chat(
+            [{"role": "user", "content": "resuma"}],
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            timeout=30,
+            num_ctx=8192,
+            num_predict=700,
+            api_key="gemini-key",
+            json_mode=True,
+        )
+
+        request = urlopen_mock.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(result, "ok")
+        self.assertEqual(
+            request.full_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        )
+        self.assertEqual(request.get_header("Authorization"), "Bearer gemini-key")
+        self.assertEqual(payload["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertGreater(payload["max_tokens"], 700)
+
 
 class CodeChangesTests(unittest.TestCase):
     @patch(
@@ -506,6 +535,18 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.generate_pull_request_description(
                 "https://github.com/org/repo", "develop", "develop"
+            )
+
+        diff_mock.assert_not_called()
+
+    @patch("do_pr.service.get_code_changes")
+    def test_requires_gemini_key_before_fetching_diff(self, diff_mock):
+        with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY"):
+            main.generate_pull_request_description(
+                "https://github.com/org/repo",
+                "feat/login",
+                "develop",
+                provider="gemini",
             )
 
         diff_mock.assert_not_called()
@@ -910,6 +951,35 @@ class WebInterfaceTests(unittest.TestCase):
 
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body), {"error": "not logged in"})
+
+    @patch.dict(
+        "os.environ",
+        {"GEMINI_API_KEY": "gemini-env-key", "OPENAI_API_KEY": "openai-env-key"},
+    )
+    @patch(
+        "do_pr.web.generate_pull_request_description",
+        return_value=models.PullRequestDraft(title="Título", body="Body"),
+    )
+    def test_uses_gemini_key_from_environment(self, generate_mock):
+        status, _ = self.request(
+            "POST",
+            "/api/generate",
+            body=json.dumps(
+                {
+                    "repository_url": "https://github.com/org/repo",
+                    "source_branch": "feat/login",
+                    "target_branch": "develop",
+                    "provider": "gemini",
+                    "model": "gemini-3.5-flash-lite",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                }
+            ),
+            headers={"Content-Type": "application/json"},
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(generate_mock.call_args.kwargs["provider"], "gemini")
+        self.assertEqual(generate_mock.call_args.kwargs["api_key"], "gemini-env-key")
 
     def test_rejects_invalid_json_request(self):
         status, body = self.request(

@@ -9,6 +9,7 @@ services:
       GITHUB_TOKEN: ${GH_TOKEN:?Defina GH_TOKEN no arquivo .env}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

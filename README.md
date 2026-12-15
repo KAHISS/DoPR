@@ -8,8 +8,8 @@ branches automaticamente.
 ## Requisitos
 
 - Python 3.14 ou superior
-- Um provedor de modelos: [Ollama](https://ollama.com/), OpenAI ou uma API
-  compatível com o formato OpenAI Chat Completions
+- Um provedor de modelos: [Ollama](https://ollama.com/), OpenAI,
+  Google Gemini ou uma API compatível com o formato OpenAI Chat Completions
 - Acesso ao repositório GitHub (repositórios privados exigem um token)
 
 Instale as dependências do projeto:
@@ -168,7 +168,7 @@ necessário, configure `OLLAMA_HOST=0.0.0.0:11434` no serviço do Ollama e
 restrinja o acesso com o firewall para não expor a API à rede. Altere
 `OLLAMA_URL` no `.env` se o serviço estiver em outro endereço.
 
-OpenAI e outros provedores compatíveis continuam disponíveis nas configurações
+OpenAI, Google Gemini e outros provedores compatíveis estão disponíveis nas configurações
 da interface; as chaves podem ser definidas em `.env` ou digitadas na própria
 interface. O arquivo `.env` é ignorado pelo Git.
 
@@ -182,10 +182,13 @@ docker compose down
 docker compose -f compose.dockerhub.yaml down
 ```
 
-Em **Configurações do modelo**, selecione Ollama, OpenAI ou **Outro compatível
-com OpenAI**. Informe o identificador do modelo e a URL base da API. Para OpenAI,
+Em **Configurações do modelo**, selecione Ollama, OpenAI, Google Gemini
+ou **Outro compatível com OpenAI**. Informe o identificador do modelo e a URL base da API. Para OpenAI,
 use `https://api.openai.com/v1` e informe a chave no campo ou configure
-`OPENAI_API_KEY`. Para outros provedores compatíveis, use a URL e o modelo
+`OPENAI_API_KEY`. Para Gemini, crie uma chave no
+[Google AI Studio](https://aistudio.google.com/apikey) e informe-a no campo ou
+configure `GEMINI_API_KEY`; a URL e o modelo `gemini-3.5-flash-lite` já vêm
+preenchidos, e você pode trocar o modelo. Para outros provedores compatíveis, use a URL e o modelo
 indicados pelo provedor (por exemplo, OpenRouter, Groq, Together ou um servidor
 local como LM Studio); a chave pode ser informada no campo ou por
 `LLM_API_KEY`. A interface também aceita endpoints compatíveis que não exigem
@@ -225,14 +228,27 @@ uv run do-pr \
 
 Defina `OPENAI_API_KEY` no ambiente antes de executar o comando.
 
+Para usar Gemini, defina `GEMINI_API_KEY` e execute:
+
+```bash
+uv run do-pr \
+  --provider gemini \
+  --repo https://github.com/organizacao/repositorio \
+  --source feat/minha-feature \
+  --target develop
+```
+
 `--target` é opcional e usa `develop` por padrão. O script salva o Markdown em
 `pr_description.md` por padrão e também aceita os parâmetros opcionais:
 
-- `--provider`: `ollama` (padrão), `openai` ou `openai-compatible`.
+- `--provider`: `ollama` (padrão), `openai`, `gemini` ou
+  `openai-compatible`.
 - `--model`: identificador do modelo no provedor selecionado.
 - `--base-url` (alias legado `--ollama-url`): URL base da API. Use
-  `OPENAI_BASE_URL` para OpenAI ou `LLM_BASE_URL` para um endpoint compatível.
-- Credenciais: `OPENAI_API_KEY` para OpenAI; `LLM_API_KEY` para endpoint
+  `OPENAI_BASE_URL` para OpenAI, `GEMINI_BASE_URL` para Gemini ou
+  `LLM_BASE_URL` para um endpoint compatível.
+- Credenciais: `OPENAI_API_KEY` para OpenAI; `GEMINI_API_KEY` para Gemini;
+  `LLM_API_KEY` para endpoint
   compatível (também aceita `OPENAI_API_KEY` como fallback).
 - `--timeout`: timeout de cada solicitação ao provedor em segundos (padrão: 300).
 - `--num-ctx`: orçamento de contexto de entrada (padrão: 8192; mínimo: 4096).

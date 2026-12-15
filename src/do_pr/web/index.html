@@ -696,6 +696,7 @@
                 <div class="field"><label for="provider">Provedor</label><select id="provider" name="provider">
                     <option value="ollama">Ollama (local)</option>
                     <option value="openai">OpenAI</option>
+                    <option value="gemini">Google Gemini</option>
                     <option value="openai-compatible">Outro compatível com OpenAI</option>
                   </select></div>
                 <div class="field"><label for="model">Modelo</label><input id="model" name="model" type="text"
@@ -842,7 +843,15 @@
         model: "gpt-4o-mini",
         baseUrl: "https://api.openai.com/v1",
         apiKeyRequired: true,
+        apiKeyVariable: "OPENAI_API_KEY",
         keyPlaceholder: "sk-...",
+      },
+      gemini: {
+        model: "gemini-3.5-flash-lite",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+        apiKeyRequired: true,
+        apiKeyVariable: "GEMINI_API_KEY",
+        keyPlaceholder: "Chave do Google AI Studio",
       },
       "openai-compatible": {
         model: "",
@@ -1044,7 +1053,7 @@
       apiKeyOptional.hidden = nextSettings.apiKeyRequired;
       apiKeyInput.placeholder = nextSettings.keyPlaceholder;
       apiKeyHelp.textContent = nextSettings.apiKeyRequired
-        ? "Informe sua chave ou configure OPENAI_API_KEY no ambiente."
+        ? `Informe sua chave ou configure ${nextSettings.apiKeyVariable} no ambiente.`
         : "A chave é enviada apenas ao provedor escolhido e não é salva.";
       providerHelp.textContent = nextProvider === "ollama"
         ? "Ollama roda localmente."

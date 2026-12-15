@@ -174,6 +174,7 @@ class PullRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(provider, str) or provider not in {
             "ollama",
             "openai",
+            "gemini",
             "openai-compatible",
         }:
             self._send_json(400, {"error": "Provedor de modelo não suportado."})
@@ -184,6 +185,8 @@ class PullRequestHandler(BaseHTTPRequestHandler):
         api_key = api_key.strip() or (
             os.getenv("OPENAI_API_KEY")
             if provider == "openai"
+            else os.getenv("GEMINI_API_KEY")
+            if provider == "gemini"
             else os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
             if provider == "openai-compatible"
             else None

@@ -7,6 +7,10 @@ from urllib.request import Request, urlopen
 from .models import PullRequestDraft
 
 
+# No Gemini, os tokens de raciocínio podem consumir o limite de saída.
+_GEMINI_REASONING_TOKENS = 4096
+
+
 def llm_chat(
     messages: list[dict[str, str]],
     provider: str,
@@ -45,6 +49,19 @@ def llm_chat(
         }
         if json_mode and provider == "openai":
             request_payload["response_format"] = {"type": "json_object"}
+    elif provider == "gemini":
+        if not api_key:
+            raise ValueError(
+                "Informe a chave da API do Gemini ou defina GEMINI_API_KEY."
+            )
+        endpoint = f"{base_url.rstrip('/')}/chat/completions"
+        request_payload = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "max_tokens": num_predict + _GEMINI_REASONING_TOKENS,
+            "reasoning_effort": "low",
+        }
     else:
         raise ValueError(f"Provedor de modelo não suportado: {provider}")
 
