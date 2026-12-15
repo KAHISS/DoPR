@@ -10,6 +10,7 @@ from .github import (
     create_pull_request,
     get_pull_request_options,
     get_repository_branches,
+    normalize_repository_url,
 )
 from .service import generate_pull_request_description
 
@@ -97,11 +98,20 @@ class PullRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "Informe a URL do repositório."})
                 return
             try:
-                branches = get_repository_branches(repository_url.strip())
+                normalized_repository_url = normalize_repository_url(
+                    repository_url.strip()
+                )
+                branches = get_repository_branches(normalized_repository_url)
             except (OSError, RuntimeError, ValueError, TypeError) as error:
                 self._send_json(400, {"error": str(error)})
                 return
-            self._send_json(200, {"branches": branches})
+            self._send_json(
+                200,
+                {
+                    "branches": branches,
+                    "repository_url": normalized_repository_url,
+                },
+            )
             return
 
         if endpoint == "/api/pr-options":

@@ -13,11 +13,15 @@ from gitingest.utils.git_utils import fetch_remote_branches_or_tags
 
 
 _MAX_COMPARE_RESPONSE_BYTES = 20 * 1024 * 1024
+_MAX_COMPARE_FILES = 300
 _MAX_PULL_REQUEST_TEMPLATE_BYTES = 64 * 1024
 _MAX_PULL_REQUEST_TEMPLATE_RESPONSE_BYTES = 128 * 1024
 
 
-def _github_repository_coordinates(repository_url: str) -> tuple[str, str]:
+def _github_repository_coordinates(
+    repository_url: str,
+    allow_branch_path: bool = False,
+) -> tuple[str, str]:
     parsed_url = urlparse(repository_url)
     if (
         parsed_url.scheme not in {"http", "https"}
@@ -33,13 +37,19 @@ def _github_repository_coordinates(repository_url: str) -> tuple[str, str]:
         for part in parsed_url.path.strip("/").split("/")
         if part
     ]
-    if len(repository_parts) != 2 or any(
+    valid_path_length = len(repository_parts) == 2 or (
+        allow_branch_path and len(repository_parts) > 2
+    )
+    if not valid_path_length or any(
         not part or any(ord(char) < 32 for char in part)
         for part in repository_parts
     ):
-        raise ValueError("Informe a URL raiz do repositório, sem caminho de branch.")
+        raise ValueError(
+            "Informe uma URL válida do repositório, opcionalmente seguida "
+            "pelo caminho de uma branch."
+        )
 
-    owner, repository = repository_parts
+    owner, repository = repository_parts[:2]
     if repository.endswith(".git"):
         repository = repository[:-4]
     if not owner or not repository:
@@ -48,14 +58,67 @@ def _github_repository_coordinates(repository_url: str) -> tuple[str, str]:
 
 
 def get_repository_branches(repository_url: str) -> list[str]:
-    token = resolve_token(os.getenv("GITHUB_TOKEN"))
-    return asyncio.run(
-        fetch_remote_branches_or_tags(
-            repository_url,
-            ref_type="branches",
-            token=token,
-        )
+    owner, repository = _github_repository_coordinates(
+        repository_url,
+        allow_branch_path=True,
     )
+    canonical_url = (
+        f"https://github.com/{quote(owner, safe='')}/"
+        f"{quote(repository, safe='')}"
+    )
+    token = resolve_token(os.getenv("GITHUB_TOKEN"))
+    try:
+        return asyncio.run(
+            fetch_remote_branches_or_tags(
+                canonical_url,
+                ref_type="branches",
+                token=token,
+            )
+        )
+    except RuntimeError as error:
+        if "Command failed:" in str(error):
+            raise RuntimeError(
+                "Não foi possível listar as branches. Confira se a URL é do "
+                "repositório (e não uma página da branch) e se o token tem "
+                "acesso ao repositório privado. Para colaboradores externos, "
+                "fine-grained tokens podem não funcionar; nesse caso use um "
+                "token classic com escopo repo ou peça acesso como membro da "
+                "organização. A saída detalhada foi ocultada para proteger "
+                "credenciais."
+            ) from None
+        raise
+
+
+def normalize_repository_url(repository_url: str) -> str:
+    owner, repository = _github_repository_coordinates(
+        repository_url,
+        allow_branch_path=True,
+    )
+    return (
+        f"https://github.com/{quote(owner, safe='')}/"
+        f"{quote(repository, safe='')}"
+    )
+
+
+def _fetch_raw_diff(endpoint: str, headers: dict[str, str], timeout: int) -> str:
+    request = Request(
+        endpoint,
+        headers={**headers, "Accept": "application/vnd.github.diff"},
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw_diff = response.read(_MAX_COMPARE_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        raise RuntimeError(f"GitHub retornou HTTP {error.code}") from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError(f"falha de conexão: {error}") from error
+    if len(raw_diff) > _MAX_COMPARE_RESPONSE_BYTES:
+        raise RuntimeError("o diff completo excede 20 MB")
+    # Arquivos alterados podem usar outras codificações além de UTF-8.
+    diff_text = raw_diff.decode("utf-8", errors="replace")
+    if not diff_text.strip():
+        raise RuntimeError("o GitHub retornou um diff vazio")
+    return diff_text
 
 
 def get_code_changes(
@@ -129,6 +192,46 @@ def get_code_changes(
         if isinstance(file_data, dict)
         and isinstance(file_data.get("filename"), str)
     ]
+    missing_patches = [
+        file_data
+        for file_data in changed_files
+        if not isinstance(file_data.get("patch"), str)
+        or not file_data["patch"].strip()
+    ]
+    raw_diff_error: str | None = None
+    if len(files) >= _MAX_COMPARE_FILES or missing_patches:
+        try:
+            diff_text = _fetch_raw_diff(endpoint, headers, timeout)
+        except RuntimeError as error:
+            raw_diff_error = str(error)
+        else:
+            fallback_reason = (
+                "a resposta JSON atingiu o limite de 300 arquivos"
+                if len(files) >= _MAX_COMPARE_FILES
+                else "a resposta JSON omitiu patches de arquivos"
+            )
+            missing_patch_details = ""
+            if missing_patches:
+                missing_patch_details = (
+                    "Metadados de arquivos sem patch JSON:\n"
+                    + "\n".join(
+                        (
+                            f"- {file_data['filename']} "
+                            f"({file_data.get('status', 'alterado')}, "
+                            f"+{file_data.get('additions', 0)}/"
+                            f"-{file_data.get('deletions', 0)})"
+                        )
+                        for file_data in missing_patches
+                    )
+                    + "\n\n"
+                )
+            return (
+                f"Diff completo retornado em formato patch porque {fallback_reason}.\n"
+                f"Arquivos alterados: {len(changed_files)}\n\n"
+                f"{missing_patch_details}"
+                f"{diff_text}"
+            )
+
     if not changed_files:
         return "Nenhum arquivo alterado foi encontrado entre as branches."
 
@@ -142,14 +245,14 @@ def get_code_changes(
         )
         for file_data in changed_files
     ]
-    file_limit_note = (
-        "Aviso: o GitHub retornou o limite de 300 arquivos na comparação; "
-        "a lista pode estar incompleta.\n\n"
-        if len(files) >= 300
-        else ""
-    )
+    incomplete_note = ""
+    if raw_diff_error:
+        incomplete_note = (
+            "Aviso: diff incompleto. O GitHub omitiu arquivos ou patches e não "
+            f"foi possível obter o diff completo ({raw_diff_error}).\n\n"
+        )
     return (
-        f"{file_limit_note}Arquivos alterados: {len(changed_files)}\n\n"
+        f"{incomplete_note}Arquivos alterados: {len(changed_files)}\n\n"
         + "\n\n".join(diff_sections)
     )
 

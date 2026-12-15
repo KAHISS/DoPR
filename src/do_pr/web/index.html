@@ -966,6 +966,9 @@
         }
 
         const branches = result.branches;
+        if (typeof result.repository_url === "string") {
+          repositoryInput.value = result.repository_url;
+        }
         setBranchOptions(sourceSelect, branches, "Selecione a origem");
         setBranchOptions(targetSelect, branches, "Selecione o destino");
         if (branches.length) {

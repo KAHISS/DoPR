@@ -4,7 +4,7 @@ import json
 import threading
 import unittest
 from io import BytesIO
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from unittest.mock import AsyncMock, patch
 
 from do_pr import github, models, providers, service as main, web
@@ -110,6 +110,109 @@ class LLMChatTests(unittest.TestCase):
 
 
 class CodeChangesTests(unittest.TestCase):
+    @patch(
+        "do_pr.github.urlopen",
+        side_effect=[
+            BytesIO(
+                json.dumps(
+                    {
+                        "files": [
+                            {"filename": f"src/file_{index}.py"}
+                            for index in range(300)
+                        ]
+                    }
+                ).encode()
+            ),
+            BytesIO(b"diff --git a/src/file_300.py b/src/file_300.py\n+complete diff"),
+        ],
+    )
+    def test_fetches_raw_diff_when_compare_json_hits_file_limit(self, urlopen_mock):
+        diff = github.get_code_changes(
+            "https://github.com/org/repo",
+            target_branch="main",
+            source_branch="feature",
+        )
+
+        self.assertIn("src/file_300.py", diff)
+        self.assertIn("+complete diff", diff)
+        self.assertEqual(urlopen_mock.call_count, 2)
+        full_diff_request = urlopen_mock.call_args_list[1].args[0]
+        self.assertEqual(
+            full_diff_request.get_header("Accept"),
+            "application/vnd.github.diff",
+        )
+
+    def test_uses_json_patches_when_raw_diff_is_unavailable(self):
+        comparison = json.dumps(
+            {
+                "files": [
+                    {"filename": "src/app.py", "patch": "+nova regra"},
+                    {"filename": "assets/logo.png", "status": "added"},
+                ]
+            }
+        ).encode()
+        raw_diff_failures = {
+            "HTTP 406": HTTPError(
+                "https://api.github.com", 406, "Not Acceptable", {}, BytesIO(b"")
+            ),
+            "falha de conexão": URLError("offline"),
+            "diff vazio": BytesIO(b""),
+        }
+        for expected_reason, failure in raw_diff_failures.items():
+            with (
+                self.subTest(expected_reason),
+                patch(
+                    "do_pr.github.urlopen",
+                    side_effect=[BytesIO(comparison), failure],
+                ),
+            ):
+                diff = github.get_code_changes(
+                    "https://github.com/org/repo",
+                    target_branch="main",
+                    source_branch="feature",
+                )
+
+                self.assertIn("Aviso: diff incompleto", diff)
+                self.assertIn(expected_reason, diff)
+                self.assertIn("+nova regra", diff)
+                self.assertIn("assets/logo.png", diff)
+                self.assertIn("[Patch textual indisponível.]", diff)
+
+    @patch(
+        "do_pr.github.urlopen",
+        side_effect=[
+            BytesIO(
+                json.dumps(
+                    {
+                        "files": [
+                            {
+                                "filename": "assets/archive.bin",
+                                "status": "modified",
+                                "additions": 12,
+                                "deletions": 4,
+                            }
+                        ]
+                    }
+                ).encode()
+            ),
+            BytesIO(
+                b"diff --git a/assets/archive.bin b/assets/archive.bin\n"
+                b"Binary files differ"
+            ),
+        ],
+    )
+    def test_fetches_raw_diff_when_github_omits_large_file_patch(self, urlopen_mock):
+        diff = github.get_code_changes(
+            "https://github.com/org/repo",
+            target_branch="main",
+            source_branch="feature",
+        )
+
+        self.assertIn("assets/archive.bin", diff)
+        self.assertIn("+12/-4", diff)
+        self.assertIn("Binary files differ", diff)
+        self.assertEqual(urlopen_mock.call_count, 2)
+
     @patch(
         "do_pr.github.urlopen",
         return_value=BytesIO(
@@ -292,6 +395,48 @@ class PullRequestOptionsTests(unittest.TestCase):
         self.assertIn("labels continuam disponíveis", options["errors"]["projects"])
 
 
+class RepositoryBranchTests(unittest.TestCase):
+    @patch("do_pr.github.resolve_token", return_value="test-token")
+    @patch(
+        "do_pr.github.fetch_remote_branches_or_tags",
+        new_callable=AsyncMock,
+        return_value=["main", "feature"],
+    )
+    def test_strips_branch_path_before_listing_repository_branches(
+        self, fetch_mock, _resolve_token_mock
+    ):
+        branches = github.get_repository_branches(
+            "https://github.com/org/repo/main"
+        )
+
+        self.assertEqual(branches, ["main", "feature"])
+        fetch_mock.assert_awaited_once_with(
+            "https://github.com/org/repo",
+            ref_type="branches",
+            token="test-token",
+        )
+
+    @patch("do_pr.github.resolve_token", return_value="test-token")
+    @patch(
+        "do_pr.github.fetch_remote_branches_or_tags",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError(
+            "Command failed: git -c "
+            "http.https://github.com/.extraheader=Authorization: Basic "
+            "c2VjcmV0LXRva2Vu ls-remote --heads https://github.com/org/repo"
+        ),
+    )
+    def test_redacts_git_authentication_command_from_branch_errors(
+        self, _fetch_mock, _resolve_token_mock
+    ):
+        with self.assertRaises(RuntimeError) as error:
+            github.get_repository_branches("https://github.com/org/repo")
+
+        self.assertNotIn("c2VjcmV0LXRva2Vu", str(error.exception))
+        self.assertNotIn("Authorization: Basic", str(error.exception))
+        self.assertIn("credenciais", str(error.exception))
+
+
 class GeneratePullRequestDescriptionTests(unittest.TestCase):
     @patch(
         "do_pr.service.get_pull_request_template",
@@ -335,9 +480,13 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
         self.assertIn("## Contexto", prompt)
         self.assertIn("Diff de código entre destino e origem", prompt)
         self.assertIn("+token validation", prompt)
+        self.assertIn("descrição detalhada e explicativa", prompt)
+        self.assertIn("Não faça inventário de arquivos", prompt)
         system_prompt = llm_mock.call_args.args[0][0]["content"]
         self.assertIn("strings `title` e `body`", system_prompt)
+        self.assertIn("body substancialmente detalhado", system_prompt)
         self.assertTrue(llm_mock.call_args.kwargs["json_mode"])
+        self.assertEqual(llm_mock.call_args.kwargs["num_predict"], 3000)
         diff_mock.assert_called_once_with(
             "https://github.com/org/repo",
             "develop",
@@ -378,25 +527,60 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
         "do_pr.service.get_code_changes",
         return_value="início\n" + "x" * 10000 + "\nfim",
     )
-    @patch(
-        "do_pr.service.llm_chat",
-        return_value='{"title":"Título","body":"## Body"}',
-    )
-    def test_truncates_long_diff_to_fit_model_context(
-        self, llm_mock, diff_mock, _template_mock
+    def test_analyzes_large_diff_in_chunks_without_dropping_ends(
+        self, diff_mock, _template_mock
     ):
-        main.generate_pull_request_description(
-            "https://github.com/org/repo",
-            "feat/large",
-            "develop",
-            num_ctx=4096,
-        )
+        analyzed_chunks = []
+        reduced_groups = []
+        chunk_system_prompts = []
 
-        prompt = llm_mock.call_args.args[0][1]["content"]
-        self.assertIn("diff excedente omitido para caber", prompt)
-        self.assertIn("início", prompt)
-        self.assertIn("fim", prompt)
-        self.assertLess(len(prompt), 1500)
+        def summarize_each_chunk(messages, *args, **kwargs):
+            user_content = messages[1]["content"]
+            if user_content.startswith("Trecho "):
+                analyzed_chunks.append(user_content)
+                chunk_system_prompts.append(messages[0]["content"])
+                return "Resumo do trecho: " + "detalhe " * 100
+            if "Consolide estes resumos" in messages[0]["content"]:
+                reduced_groups.append(user_content)
+                return "Resumo consolidado."
+            if user_content.startswith("Repositório:"):
+                return '{"title":"Título","body":"## Body"}'
+            self.fail(f"Prompt inesperado durante a análise: {user_content[:80]}")
+
+        with patch(
+            "do_pr.service.llm_chat",
+            side_effect=summarize_each_chunk,
+        ) as llm_mock:
+            main.generate_pull_request_description(
+                "https://github.com/org/repo",
+                "feat/large",
+                "develop",
+                num_ctx=4096,
+            )
+
+        self.assertGreater(len(analyzed_chunks), 1)
+        self.assertIn("início", analyzed_chunks[0])
+        self.assertIn("fim", analyzed_chunks[-1])
+        diff_chunks = [
+            chunk.split("\n", 1)[1].rsplit(
+                "\n\nDescreva em detalhe as mudanças e os comportamentos observáveis.",
+                1,
+            )[0]
+            for chunk in analyzed_chunks
+        ]
+        self.assertEqual("".join(diff_chunks), "início\n" + "x" * 10000 + "\nfim")
+        self.assertTrue(
+            all(
+                "não faça inventário de arquivos" in prompt
+                for prompt in chunk_system_prompts
+            )
+        )
+        self.assertTrue(reduced_groups)
+        self.assertEqual(
+            llm_mock.call_count,
+            len(analyzed_chunks) + len(reduced_groups) + 1,
+        )
+        diff_mock.assert_called_once()
 
     @patch(
         "do_pr.service.get_pull_request_template",
@@ -755,7 +939,10 @@ class WebInterfaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             json.loads(body),
-            {"branches": ["develop", "feat/login", "main"]},
+            {
+                "branches": ["develop", "feat/login", "main"],
+                "repository_url": "https://github.com/org/repo",
+            },
         )
         resolve_token_mock.assert_called_once_with(None)
         fetch_branches_mock.assert_awaited_once_with(
@@ -763,6 +950,30 @@ class WebInterfaceTests(unittest.TestCase):
             ref_type="branches",
             token="test-token",
         )
+
+    @patch(
+        "do_pr.web.get_repository_branches",
+        return_value=["main"],
+    )
+    def test_normalizes_repository_branch_page_url(self, get_branches_mock):
+        status, body = self.request(
+            "POST",
+            "/api/branches",
+            body=json.dumps(
+                {"repository_url": "https://github.com/org/repo/main"}
+            ),
+            headers={"Content-Type": "application/json"},
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body),
+            {
+                "branches": ["main"],
+                "repository_url": "https://github.com/org/repo",
+            },
+        )
+        get_branches_mock.assert_called_once_with("https://github.com/org/repo")
 
     @patch(
         "do_pr.github.fetch_remote_branches_or_tags",

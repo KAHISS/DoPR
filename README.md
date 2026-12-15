@@ -43,10 +43,16 @@ copiar o resultado ou baixá-lo como `pr_description.md`. O servidor usa
 `127.0.0.1` por padrão; só altere `--host` se quiser permitir conexões de outros
 dispositivos na rede.
 
+Informe a URL do repositório, por exemplo `https://github.com/empresa/projeto`.
+Se colar uma URL da página de uma branch, o app tentará remover esse sufixo e
+normalizar para a raiz do repositório.
+
 O campo **O que mudou?** é opcional e permite informar o objetivo da feature
 para direcionar a descrição. O modelo usa o diff como evidência das mudanças;
 o texto serve apenas como contexto e não deve ser apresentado como prova de
-uma mudança implementada.
+uma mudança implementada. A descrição agrupa as alterações por funcionalidade e
+explica comportamentos e impactos relevantes, sem fazer um inventário arquivo
+por arquivo.
 
 Se o repositório tiver `.github/pull_request_template.md` na branch de destino
 selecionada, o conteúdo é enviado ao modelo como referência para a estrutura do
@@ -102,6 +108,11 @@ associar o PR a um projeto pessoal. Consulte as
 
 Se a organização exigir aprovação para tokens ou usar SSO, solicite a aprovação
 ou autorize o token conforme as políticas da organização.
+GitHub limita o uso de fine-grained tokens por colaboradores externos em
+repositórios privados. Se você tiver acesso apenas como outside collaborator e
+receber `Repository not found` ao listar branches, use um token classic com
+escopo `repo` ou peça para um administrador adicioná-lo como membro da
+organização.
 
 Não publique nem envie o token a outras pessoas. Configure-o no arquivo `.env`
 local (não no `.env.example`). Se ainda não houver um `.env`, crie-o a partir do
@@ -244,6 +255,17 @@ GitHub pode não fornecer patch textual para arquivos binários ou alterações
 muito grandes; nesses casos, o modelo recebe o nome do arquivo e as estatísticas
 disponíveis, mas pode não conseguir descrever o conteúdo. Revise a descrição e
 valide os testes antes de abrir o PR.
+
+Quando a comparação atingir o limite de 300 arquivos da resposta JSON do
+GitHub, ou omitir o patch de um arquivo, o app tenta obter o diff completo em
+formato patch. Se isso falhar, a descrição é gerada com os dados disponíveis e o
+modelo recebe um aviso de que o diff está incompleto.
+
+Diffs grandes são divididos em partes para análise pelo modelo e seus resumos são consolidados antes da geração da descrição. A análise aceita
+até 100 partes; acima disso, o app informa que é necessário aumentar o contexto
+do modelo ou dividir as alterações em PRs menores. Isso evita descartar
+silenciosamente o meio do diff, mas a qualidade dos resumos ainda depende do
+modelo configurado.
 
 Se o GitHub informar que não há ancestral comum entre as branches, elas têm
 históricos independentes. Nesse caso, o GitHub não consegue comparar nem criar
