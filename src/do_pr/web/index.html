@@ -1061,6 +1061,40 @@
       activeProvider = nextProvider;
     });
 
+    const generationPollInterval = 2000;
+    const maxGenerationPollFailures = 15;
+
+    function delay(milliseconds) {
+      return new Promise((resolve) => setTimeout(resolve, milliseconds));
+    }
+
+    async function waitForGeneration(statusUrl) {
+      let failures = 0;
+      while (true) {
+        await delay(generationPollInterval);
+        let response;
+        let job;
+        try {
+          response = await fetch(statusUrl, { cache: "no-store" });
+          job = await response.json();
+        } catch (error) {
+          failures += 1;
+          if (failures >= maxGenerationPollFailures) {
+            throw new Error("Perdemos a conexão com o servidor local enquanto a descrição era gerada.");
+          }
+          status.textContent = "Reconectando ao servidor local...";
+          continue;
+        }
+        failures = 0;
+        if (!response.ok) throw new Error(job.error || "Não foi possível acompanhar a geração.");
+        if (job.status === "done") return job;
+        if (job.status === "error") throw new Error(job.error || "Não foi possível gerar a descrição.");
+        if (typeof job.progress === "string" && job.progress) {
+          status.textContent = job.progress;
+        }
+      }
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (!form.reportValidity()) return;
@@ -1085,8 +1119,12 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Não foi possível gerar a descrição.");
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || "Não foi possível iniciar a geração.");
+        if (typeof job.status_url !== "string") {
+          throw new Error("O servidor não retornou o acompanhamento da geração.");
+        }
+        const result = await waitForGeneration(job.status_url);
 
         if (
           typeof result.title !== "string"

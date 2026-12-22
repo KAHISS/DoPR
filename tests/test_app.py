@@ -5,7 +5,8 @@ import threading
 import unittest
 from io import BytesIO
 from urllib.error import HTTPError, URLError
-from unittest.mock import AsyncMock, patch
+import time
+from unittest.mock import ANY, AsyncMock, patch
 
 from do_pr import github, models, providers, service as main, web
 
@@ -573,6 +574,7 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
     ):
         analyzed_chunks = []
         reduced_groups = []
+        progress = []
         chunk_system_prompts = []
 
         def summarize_each_chunk(messages, *args, **kwargs):
@@ -597,6 +599,7 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
                 "feat/large",
                 "develop",
                 num_ctx=4096,
+                on_progress=progress.append,
             )
 
         self.assertGreater(len(analyzed_chunks), 1)
@@ -617,6 +620,16 @@ class GeneratePullRequestDescriptionTests(unittest.TestCase):
             )
         )
         self.assertTrue(reduced_groups)
+        self.assertEqual(
+            progress[0],
+            "Buscando as alterações entre as branches no GitHub...",
+        )
+        self.assertIn(
+            f"Analisando a parte {len(analyzed_chunks)} de {len(analyzed_chunks)} do diff...",
+            progress,
+        )
+        self.assertIn("Consolidando os resumos das partes do diff...", progress)
+        self.assertEqual(progress[-1], "Gerando o título e o body do PR...")
         self.assertEqual(
             llm_mock.call_count,
             len(analyzed_chunks) + len(reduced_groups) + 1,
@@ -787,6 +800,17 @@ class WebInterfaceTests(unittest.TestCase):
         connection.close()
         return result
 
+    def wait_for_generation(self, status_url):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status, body = self.request("GET", status_url)
+            self.assertEqual(status, 200)
+            job = json.loads(body)
+            if job["status"] != "running":
+                return job
+            time.sleep(0.01)
+        self.fail("A geração não terminou a tempo.")
+
     def test_serves_html_interface(self):
         status, body = self.request("GET", "/")
 
@@ -837,15 +861,12 @@ class WebInterfaceTests(unittest.TestCase):
             headers={"Content-Type": "application/json"},
         )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(
-            json.loads(body),
-            {
-                "title": "Adicionar login",
-                "body": "## Resumo",
-                "description": "# Adicionar login\n\n## Resumo",
-            },
-        )
+        self.assertEqual(status, 202)
+        job = self.wait_for_generation(json.loads(body)["status_url"])
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["title"], "Adicionar login")
+        self.assertEqual(job["body"], "## Resumo")
+        self.assertEqual(job["description"], "# Adicionar login\n\n## Resumo")
         generate_mock.assert_called_once_with(
             repository_url="https://github.com/org/repo",
             source_branch="feat/login",
@@ -858,7 +879,62 @@ class WebInterfaceTests(unittest.TestCase):
             num_ctx=8192,
             github_token=None,
             change_description="Adicionar login por OAuth",
+            on_progress=ANY,
         )
+
+    def test_reports_generation_progress_and_errors(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_generation(**kwargs):
+            kwargs["on_progress"]("Analisando a parte 2 de 5 do diff...")
+            started.set()
+            release.wait(5)
+            raise RuntimeError("O provedor ollama retornou HTTP 500")
+
+        with patch(
+            "do_pr.web.generate_pull_request_description",
+            side_effect=slow_generation,
+        ):
+            status, body = self.request(
+                "POST",
+                "/api/generate",
+                body=json.dumps(
+                    {
+                        "repository_url": "https://github.com/org/repo",
+                        "source_branch": "feat/login",
+                        "target_branch": "develop",
+                        "model": "qwen2.5-coder:7b",
+                        "base_url": "http://localhost:11434",
+                    }
+                ),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 202)
+            status_url = json.loads(body)["status_url"]
+            self.assertTrue(started.wait(5))
+
+            status, body = self.request("GET", status_url)
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body),
+                {
+                    "status": "running",
+                    "progress": "Analisando a parte 2 de 5 do diff...",
+                },
+            )
+
+            release.set()
+            job = self.wait_for_generation(status_url)
+
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["error"], "O provedor ollama retornou HTTP 500")
+
+    def test_returns_not_found_for_unknown_generation(self):
+        status, body = self.request("GET", "/api/generate/" + "0" * 32)
+
+        self.assertEqual(status, 404)
+        self.assertIn("gere novamente", json.loads(body)["error"])
 
     @patch(
         "do_pr.web.create_pull_request",
@@ -961,7 +1037,7 @@ class WebInterfaceTests(unittest.TestCase):
         return_value=models.PullRequestDraft(title="Título", body="Body"),
     )
     def test_uses_gemini_key_from_environment(self, generate_mock):
-        status, _ = self.request(
+        status, body = self.request(
             "POST",
             "/api/generate",
             body=json.dumps(
@@ -977,7 +1053,8 @@ class WebInterfaceTests(unittest.TestCase):
             headers={"Content-Type": "application/json"},
         )
 
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 202)
+        self.wait_for_generation(json.loads(body)["status_url"])
         self.assertEqual(generate_mock.call_args.kwargs["provider"], "gemini")
         self.assertEqual(generate_mock.call_args.kwargs["api_key"], "gemini-env-key")
 

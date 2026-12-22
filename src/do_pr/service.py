@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import json
 
 from .github import get_code_changes, get_pull_request_template
@@ -31,9 +32,11 @@ def _summarize_diff_chunks(
     num_ctx: int,
     api_key: str | None,
     summary_limit: int,
+    report: Callable[[str], None],
 ) -> list[str]:
     summaries: list[str] = []
     for index, chunk in enumerate(chunks, start=1):
+        report(f"Analisando a parte {index} de {len(chunks)} do diff...")
         summary = llm_chat(
             [
                 {
@@ -84,8 +87,10 @@ def _reduce_diff_summaries(
     api_key: str | None,
     summary_limit: int,
     max_context_chars: int,
+    report: Callable[[str], None],
 ) -> list[str]:
     while len(summaries) > 1 and sum(map(len, summaries)) > max_context_chars:
+        report("Consolidando os resumos das partes do diff...")
         group_limit = max(
             512,
             int(max_context_chars * 0.7),
@@ -160,7 +165,12 @@ def generate_pull_request_description(
     num_ctx: int = 8192,
     github_token: str | None = None,
     change_description: str = "",
+    on_progress: Callable[[str], None] | None = None,
 ) -> PullRequestDraft:
+    def report(message: str) -> None:
+        if on_progress is not None:
+            on_progress(message)
+
     if source_branch == target_branch:
         raise ValueError("A branch de origem e a branch de destino devem ser diferentes.")
     if num_ctx < 4096:
@@ -178,6 +188,7 @@ def generate_pull_request_description(
             "Informe a chave da API do Gemini ou defina GEMINI_API_KEY."
         )
 
+    report("Buscando as alterações entre as branches no GitHub...")
     code_changes = get_code_changes(
         repository_url,
         target_branch,
@@ -255,6 +266,7 @@ def generate_pull_request_description(
             num_ctx,
             api_key,
             summary_limit,
+            report,
         )
         diff_summaries = _reduce_diff_summaries(
             diff_summaries,
@@ -266,6 +278,7 @@ def generate_pull_request_description(
             api_key,
             summary_limit,
             max(512, int(max_context_chars * 0.75)),
+            report,
         )
         diff_context = (
             f"Resumo consolidado de todos os {len(diff_chunks)} trechos do diff:\n"
@@ -279,6 +292,7 @@ def generate_pull_request_description(
         diff_context = diff_chunks[0]
         diff_instruction = "Use o diff abaixo como evidência."
 
+    report("Gerando o título e o body do PR...")
     response = llm_chat(
         [
             {

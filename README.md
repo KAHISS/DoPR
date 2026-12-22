@@ -43,6 +43,11 @@ copiar o resultado ou baixá-lo como `pr_description.md`. O servidor usa
 `127.0.0.1` por padrão; só altere `--host` se quiser permitir conexões de outros
 dispositivos na rede.
 
+A geração roda em segundo plano no servidor, e a página mostra o andamento,
+como a parte do diff em análise. Isso evita que o navegador encerre a conexão
+quando o modelo demora vários minutos. Se a página for recarregada durante a
+geração, o acompanhamento é perdido e é preciso gerar novamente.
+
 Informe a URL do repositório, por exemplo `https://github.com/empresa/projeto`.
 Se colar uma URL da página de uma branch, o app tentará remover esse sufixo e
 normalizar para a raiz do repositório.
